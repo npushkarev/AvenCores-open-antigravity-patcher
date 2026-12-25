@@ -46,17 +46,20 @@ class Gate:
         self.desc = desc
 
     def find(self, data):
-        """('patched'|'unpatched', [file offsets to write at]).
+        """('patched'|'unpatched'|'partial', [file offsets to write at]).
         LookupError, если сигнатура отсутствует (неизвестный билд).
         Несколько unpatched-вхождений допустимы — патчим все (Go может
-        компилировать одну функцию в нескольких экземплярах)."""
+        компилировать одну функцию в нескольких экземплярах).
+        partial означает, что часть копий уже пропатчена; offsets содержат
+        только оставшиеся unpatched-вхождения."""
         patched_offsets = [m.start() + self.offset for m in self.patched.finditer(data)]
+        unpatched_offsets = [m.start() + self.offset for m in self.sig.finditer(data)]
+        if unpatched_offsets:
+            kind = "partial" if patched_offsets else "unpatched"
+            return (kind, unpatched_offsets)
         if patched_offsets:
             return ("patched", patched_offsets)
-        unpatched_offsets = [m.start() + self.offset for m in self.sig.finditer(data)]
-        if not unpatched_offsets:
-            raise LookupError("gate signature not found (unsupported version?)")
-        return ("unpatched", unpatched_offsets)
+        raise LookupError("gate signature not found (unsupported version?)")
 
 
     def resolve(self, data):
@@ -232,8 +235,56 @@ CLI_GATE = MultiGate(
     desc="eligibility screen off",
 )
 
+# Отдельная проверка авторизации встроенного language server. Она не входит в
+# eligibility screen: если оставить её непропатченной, CLI успешно проходит
+# первый экран, но последующий вход всё равно отклоняется. Сигнатуры совпадают
+# с manager-гейтами, но описаны здесь независимо, чтобы agy-патчер и его тесты
+# не импортировали manager/packaging.
+# x64: cmp byte[rax+8],0 ; je short  ->  mov byte[rax+8],1 ; nop*2.
+_CLI_AUTH_X64_TOKEN_LOAD = (
+    rb"(?:\x48\x8b.\x24.|\x48\x8b[\x84\x8c\x94\x9c\xa4\xac\xb4\xbc]\x24....)"
+)
+CLI_AUTH_GATE_X64 = Gate(
+    rb"\x80\x78\x08\x00\x74." + _CLI_AUTH_X64_TOKEN_LOAD + rb"\x48\x89.\x60",
+    rb"\xc6\x40\x08\x01\x90\x90" + _CLI_AUTH_X64_TOKEN_LOAD + rb"\x48\x89.\x60",
+    b"\xc6\x40\x08\x01\x90\x90",
+    offset=0,
+    desc="hasValidAuth=true (x64)",
+)
+
+# Старый arm64 layout: ldrb w3,[x0,#8] ; tbz w3,#0,skip.
+# Новый (CLI 1.6.x): AuthResult в x3, флаг в w4. В обоих случаях фикс
+# принудительно записывает hasValidAuth=1 и сохраняет размер файла.
+_CLI_AUTH_ARM64_TBZ_W3_BIT0 = rb"[\x03\x23\x43\x63\x83\xa3\xc3\xe3].[\x00-\x07]\x36"
+_CLI_AUTH_ARM64_TOKEN_SETUP = rb"(?:....){1,2}\x03\x10\x06\xa9"
+CLI_AUTH_GATE_ARM64 = Gate(
+    rb"\x03\x20\x40\x39" + _CLI_AUTH_ARM64_TBZ_W3_BIT0 + _CLI_AUTH_ARM64_TOKEN_SETUP,
+    rb"\x23\x00\x80\x52\x03\x20\x00\x39" + _CLI_AUTH_ARM64_TOKEN_SETUP,
+    b"\x23\x00\x80\x52\x03\x20\x00\x39",
+    offset=0,
+    desc="hasValidAuth=true (arm64)",
+)
+
+_CLI_AUTH_ARM64_TBZ_W4_BIT0 = rb"[\x04\x24\x44\x64\x84\xa4\xc4\xe4].[\x00-\x07]\x36"
+_CLI_AUTH_ARM64_TOKEN_COPY_W4 = rb"(?:....){1,2}\x64\x14\x06\xa9"
+CLI_AUTH_GATE_ARM64_W4 = Gate(
+    rb"\x64\x20\x40\x39" + _CLI_AUTH_ARM64_TBZ_W4_BIT0 + _CLI_AUTH_ARM64_TOKEN_COPY_W4,
+    rb"\x24\x00\x80\x52\x64\x20\x00\x39" + _CLI_AUTH_ARM64_TOKEN_COPY_W4,
+    b"\x24\x00\x80\x52\x64\x20\x00\x39",
+    offset=0,
+    desc="hasValidAuth=true (arm64, w4)",
+)
+
+CLI_AUTH_GATE = MultiGate(
+    CLI_AUTH_GATE_X64,
+    CLI_AUTH_GATE_ARM64,
+    CLI_AUTH_GATE_ARM64_W4,
+    desc="hasValidAuth=true",
+)
+
 ALL_GATES = [
     (CLI_GATE, "eligibility screen off"),
+    (CLI_AUTH_GATE, "hasValidAuth=true"),
 ]
 
 
@@ -315,16 +366,24 @@ def is_already_patched(path):
     return get_status(path)[0] == "patched"
 
 
-def _make_backup(path):
+def _make_backup(path, refresh_allowed=False):
     """Снимок чистого файла как <path>.agybak.
-    Вызывается только когда файл unpatched — живые байты это pristine-оригинал.
-    Бэкап, не совпадающий с файлом, устарел (приложение автообновилось) —
-    обновляем его, а не храним."""
+    Различающийся бэкап обновляется только для полностью unpatched-файла
+    (например, после обновления приложения). При частичном патче существующий
+    pristine-бэкап должен быть сохранён."""
     bak = path + BAK_EXT
     if os.path.exists(bak):
         if filecmp.cmp(path, bak, shallow=False):
             return  # бэкап уже соответствует этому билду
+        if not refresh_allowed:
+            warn(f"Backup already exists and differs from current binary; preserving {os.path.basename(bak)}")
+            return
         info(f"Backup is stale (app updated) — refreshing {os.path.basename(path)}{BAK_EXT}")
+    elif not refresh_allowed:
+        raise ValueError(
+            "Cannot create a pristine backup from an already/partially patched binary; "
+            "restore or reinstall the original agy first"
+        )
     else:
         info(f"Creating backup -> {os.path.basename(path)}{BAK_EXT}")
     if sys.platform == "darwin":
@@ -402,6 +461,7 @@ def do_patch_agy(path):
         try:
             with _mapped(path) as d:
                 all_patched = True
+                any_patched = False
                 for gate_obj, gate_label in ALL_GATES:
                     try:
                         matches = gate_obj.resolve_all(d)
@@ -410,10 +470,12 @@ def do_patch_agy(path):
                         handle_patch_failure()
                         return
                     for kind, offsets, g in matches:
-                        if kind == "unpatched":
+                        if kind in ("unpatched", "partial"):
                             all_patched = False
                             for off in offsets:
                                 patches.append((off, g))
+                        if kind in ("patched", "partial"):
+                            any_patched = True
                 if all_patched:
                     hint("agy already patched (all gates).")
                     if not confirm_with_captcha("Apply patch anyway?"):
@@ -432,7 +494,11 @@ def do_patch_agy(path):
             return
 
         try:
-            _make_backup(path)
+            _make_backup(path, refresh_allowed=not any_patched)
+        except ValueError as e:
+            err(f"Backup error: {e}")
+            hint("Restore the original agy (or reinstall Antigravity CLI), then run the patch again.")
+            return
         except (PermissionError, OSError) as e:
             err(f"Backup error: {e}")
             if sys.platform == "darwin":

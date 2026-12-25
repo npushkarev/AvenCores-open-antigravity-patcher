@@ -31,7 +31,7 @@ PROLOGUE_LEGACY = bytes.fromhex(
 def patch_all(data, gate):
     patches = []
     for kind, offsets, g in gate.resolve_all(data):
-        if kind == "unpatched":
+        if kind in ("unpatched", "partial"):
             patches.extend((off, g) for off in offsets)
     return apply_patches_to_data(bytearray(data), patches)
 

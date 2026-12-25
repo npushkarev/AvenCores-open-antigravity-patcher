@@ -3,12 +3,13 @@
 ## 1. Что это
 
 `test-agy/` проверяет, что байт-сигнатуры патчера (`source/patcher/agy/patcher.py`,
-`CLI_GATE`) находятся во **всех официальных билдах** последнего релиза
+`CLI_GATE` и `CLI_AUTH_GATE` через `ALL_GATES`) находятся во **всех официальных билдах** последнего релиза
 `google-antigravity/antigravity-cli` (linux/mac/windows × x64/arm64).
 Google периодически перекомпилирует проверку eligibility — тест ловит этот момент.
 
 Файлы:
 - `test_cli_releases.py` — сам тест (только stdlib).
+- `test_auth_gates.py` — отдельный регрессионный тест `hasValidAuth` в CLI.
 - `__init__.py` — пустой, для `unittest discover`.
 
 ## 2. Как запускать
@@ -20,7 +21,7 @@ python -m unittest discover -s test-agy -v
 
 Переменные окружения:
 - `AGY_RELEASE_TAG` — проверить конкретный тег вместо `latest` (например `1.2.7`).
-- `AGY_TEST_CACHE` — каталог кэша архивов (без него каждый прогон качает ~340 МБ).
+- `AGY_TEST_CACHE` — каталог кэша архивов (без него каждый прогон скачивает сотни МБ).
 - `GITHUB_TOKEN` — при rate limit GitHub API.
 
 Скачанные бинари/кэш **не коммитить**. Оригиналы скачанных файлов тест не трогает —
@@ -30,7 +31,9 @@ python -m unittest discover -s test-agy -v
 
 - `Gate(sig, patched, fix, offset, desc)` — `sig`/`patched` это regex по байтам (`re.S`,
   `.` = любой байт, включая `0x0a`). `find()` для agy допускает **несколько**
-  вхождений (Go дублирует функции) — патчатся все.
+  вхождений (Go дублирует функции) — патчатся все. При смешанном состоянии
+  возвращается `partial` с оставшимися `unpatched`-offsets: уже пропатченная
+  копия не должна маскировать неполный патч или менять backup-режим.
 - `MultiGate(...)` — один логический гейт, реализации под архитектуры и билды.
   Один бинарь может совпасть с **несколькими** суб-гейтами сразу (arm64 1.2.7:
   инлайн `w2` в функции экрана + `w4` в хелпере) — патчатся ВСЕ совпавшие,
@@ -54,6 +57,11 @@ python -m unittest discover -s test-agy -v
     (`test rcx,rcx ; cmp [rcx+8],0 ; jne`), хвост с необязательным `nop` перед `call`.
   - `CLI_GATE_X64_RCX_PLAN` и `CLI_GATE_ARM64_W3` — CLI 1.6.x, отдельный
     `checkConsumerPlanEligibility` (x64 — RCX-форма, arm64 — флаг `w3`).
+  - `CLI_AUTH_GATE` — независимый `hasValidAuth` встроенного language server;
+    включает x64, старый ARM64 W3 и актуальный ARM64 W4. Зарегистрирован в
+    `ALL_GATES` отдельно от `CLI_GATE`: статус `patched` допустим только когда
+    пропатчены оба логических гейта. Не импортировать manager/packaging — agy и
+    его release-тест должны оставаться stdlib-only.
 
 ## 4. Тест упал с `signature not found` — что делать
 

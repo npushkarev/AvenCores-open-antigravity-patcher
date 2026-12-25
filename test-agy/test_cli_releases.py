@@ -5,7 +5,7 @@
 https://github.com/google-antigravity/antigravity-cli/releases
 (или тега из AGY_RELEASE_TAG), распаковывает CLI-бинари (antigravity[.exe])
 и проверяет:
-  1. сигнатуры патчера находятся (статус не "unknown");
+  1. сигнатуры eligibility screen и hasValidAuth находятся (статус не "unknown");
   2. свежий официальный бинарь имеет статус "unpatched";
   3. полный цикл patch -> "patched" -> restore -> "unpatched" на временной
      копии (скачанные оригиналы не модифицируются).
@@ -237,7 +237,7 @@ class CliReleaseCompatibilityTests(unittest.TestCase):
                     for gate_obj, label in agy.ALL_GATES:
                         matches = gate_obj.resolve_all(data)
                         self.assertTrue(
-                            matches, "%s: no gate matched fresh %s" % (asset, asset))
+                            matches, "%s: no gate matched fresh %s" % (label, asset))
                         for kind, offsets, gate in matches:
                             with self.subTest(asset=asset, gate=gate.desc):
                                 self.assertEqual(

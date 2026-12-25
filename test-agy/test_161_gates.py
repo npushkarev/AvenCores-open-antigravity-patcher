@@ -82,7 +82,7 @@ class PlanGateTests(unittest.TestCase):
         self.assertEqual(states, {"unpatched"})
         patches = [
             (off, gate)
-            for kind, offsets, gate in matches if kind == "unpatched"
+            for kind, offsets, gate in matches if kind in ("unpatched", "partial")
             for off in offsets
         ]
         self.assertEqual(len(patches), 3)

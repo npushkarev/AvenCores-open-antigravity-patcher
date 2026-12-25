@@ -109,7 +109,7 @@ MANAGER_GATE_X64 = Gate(
 #   ldrb w3,[x0,#8] ; tbz w3,#0,skip  ->  mov w3,#1 ; strb w3,[x0,#8]
 # The branch displacement spans the low byte, so accept every encoding that keeps
 # Rt=w3. Builds use either one or two setup instructions before the token stp.
-_ARM64_TBZ_W3_BIT0 = rb"[\x03\x23\x43\x63\x83\xa3\xc3\xe3]..\x36"
+_ARM64_TBZ_W3_BIT0 = rb"[\x03\x23\x43\x63\x83\xa3\xc3\xe3].[\x00-\x07]\x36"
 _ARM64_TOKEN_SETUP = rb"(?:....){1,2}\x03\x10\x06\xa9"
 MANAGER_GATE_ARM64 = Gate(
     rb"\x03\x20\x40\x39" + _ARM64_TBZ_W3_BIT0 + _ARM64_TOKEN_SETUP,
@@ -123,7 +123,7 @@ MANAGER_GATE_ARM64 = Gate(
 # flag in w4, followed by the token copy into the result:
 #   ldrb w4,[x3,#8] ; tbz w4,#0,skip  ->  mov w4,#1 ; strb w4,[x3,#8]
 #   ldp x4,x5,[sp,#imm] ; stp x4,x5,[x3,#0x60]   (token copy, anchors the site)
-_ARM64_TBZ_W4_BIT0 = rb"[\x04\x24\x44\x64\x84\xa4\xc4\xe4]..\x36"
+_ARM64_TBZ_W4_BIT0 = rb"[\x04\x24\x44\x64\x84\xa4\xc4\xe4].[\x00-\x07]\x36"
 _ARM64_TOKEN_COPY_W4 = rb"(?:....){1,2}\x64\x14\x06\xa9"
 MANAGER_GATE_ARM64_W4 = Gate(
     rb"\x64\x20\x40\x39" + _ARM64_TBZ_W4_BIT0 + _ARM64_TOKEN_COPY_W4,
